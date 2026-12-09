@@ -1,0 +1,225 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  SOLD_OUT
+  CANCELLED
+  COMPLETED
+}
+
+enum RegistrationStatus {
+  PENDING
+  CONFIRMED
+  WAITLISTED
+  CHECKED_IN
+  CANCELLED
+}
+
+enum BadgeAccessLevel {
+  GENERAL
+  SPEAKER
+  VIP
+  SPONSOR_VIP
+  ALL_ACCESS
+}
+
+enum SponsorTier {
+  PLATINUM
+  GOLD
+  SILVER
+}
+
+model Organizer {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  organization String
+  phone        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  events Event[]
+
+  @@index([organization])
+}
+
+model Venue {
+  id              String   @id @default(cuid())
+  name            String
+  slug            String   @unique
+  address         String
+  city            String
+  capacity        Int
+  roomCount       Int      @default(4)
+  hasAvSuite      Boolean  @default(true)
+  hourlyRateCents Int      @default(45000)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  events Event[]
+
+  @@index([city])
+  @@index([capacity])
+}
+
+model Event {
+  id          String      @id @default(cuid())
+  title       String
+  slug        String      @unique
+  description String
+  category    String      @default("Conference")
+  status      EventStatus @default(DRAFT)
+  startsAt    DateTime
+  endsAt      DateTime
+  organizerId String
+  venueId     String
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  organizer     Organizer      @relation(fields: [organizerId], references: [id], onDelete: Restrict)
+  venue         Venue          @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  ticketTiers   TicketTier[]
+  registrations Registration[]
+  sessions      SessionSlot[]
+  eventSponsors EventSponsor[]
+
+  @@index([organizerId])
+  @@index([venueId])
+  @@index([status])
+  @@index([startsAt])
+}
+
+model TicketTier {
+  id                String    @id @default(cuid())
+  eventId           String
+  name              String
+  priceCents        Int
+  quota             Int
+  soldCount         Int       @default(0)
+  includesVipLounge Boolean   @default(false)
+  earlyBirdUntil    DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registrations Registration[]
+
+  @@unique([eventId, name])
+  @@index([eventId])
+}
+
+model Attendee {
+  id           String   @id @default(cuid())
+  fullName     String
+  email        String   @unique
+  company      String?
+  jobTitle     String?
+  dietaryNotes String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  badge         AttendeeBadge?
+  registrations Registration[]
+
+  @@index([company])
+}
+
+model AttendeeBadge {
+  id            String           @id @default(cuid())
+  attendeeId    String           @unique
+  qrToken       String           @unique
+  accessLevel   BadgeAccessLevel @default(GENERAL)
+  issuedAt      DateTime         @default(now())
+  lastScannedAt DateTime?
+  isActive      Boolean          @default(true)
+
+  attendee Attendee @relation(fields: [attendeeId], references: [id], onDelete: Cascade)
+
+  @@index([accessLevel])
+}
+
+model Registration {
+  id               String             @id @default(cuid())
+  eventId          String
+  ticketTierId     String
+  attendeeId       String
+  status           RegistrationStatus @default(CONFIRMED)
+  paidCents        Int
+  confirmationCode String             @unique
+  checkedInAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  event      Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  ticketTier TicketTier @relation(fields: [ticketTierId], references: [id], onDelete: Restrict)
+  attendee   Attendee   @relation(fields: [attendeeId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, attendeeId])
+  @@index([eventId])
+  @@index([ticketTierId])
+  @@index([attendeeId])
+  @@index([status])
+}
+
+model Sponsor {
+  id           String   @id @default(cuid())
+  name         String
+  slug         String   @unique
+  industry     String
+  websiteUrl   String?
+  contactEmail String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  eventSponsors EventSponsor[]
+
+  @@index([industry])
+}
+
+model EventSponsor {
+  id                String      @id @default(cuid())
+  eventId           String
+  sponsorId         String
+  tier              SponsorTier
+  contributionCents Int
+  vipPassAllocation Int         @default(2)
+  boothCode         String?
+  createdAt         DateTime    @default(now())
+
+  event   Event   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sponsor Sponsor @relation(fields: [sponsorId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, sponsorId])
+  @@index([eventId])
+  @@index([sponsorId])
+  @@index([tier])
+}
+
+model SessionSlot {
+  id           String   @id @default(cuid())
+  eventId      String
+  title        String
+  speakerName  String
+  speakerBio   String?
+  track        String   @default("Main Stage")
+  roomLabel    String
+  capacityHint Int      @default(120)
+  startsAt     DateTime
+  endsAt       DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+  @@index([startsAt])
+  @@index([eventId, roomLabel])
+}
