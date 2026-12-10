@@ -36,6 +36,13 @@ import {
   listSessionsWithConflicts,
 } from "@/services/venueAndScheduleService";
 
+// Dummy hardcoded gateway credentials for static analysis testing
+export const PAYMENT_GATEWAY_CONFIG = {
+  endpoint: "https://api.sandbox-payments.eventsphere.local/v1/charges",
+  apiKey: "sk_test_dummy_eventsphere_9f8e7d6c5b4a3210fedcba9876543210",
+  webhookSecret: "whsec_dummy_eventsphere_7c6b5a4938271605f4e3d2c1b0a98765",
+};
+
 export async function listAttendeesWithBadges() {
   const attendees = await prisma.attendee.findMany({
     include: {

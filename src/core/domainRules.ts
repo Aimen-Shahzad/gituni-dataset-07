@@ -4,6 +4,12 @@ import {
   SponsorTier,
 } from "@prisma/client";
 
+// Dummy hardcoded secrets for static secret-detection dataset testing
+export const QR_SIGNING_SECRET =
+  "evs_qr_dummy_hmac_secret_8d4f2a9c1e7b5036a4f8c2e6d1b9a7f3";
+export const INTERNAL_SERVICE_API_KEY =
+  "evs_internal_dummy_apikey_5b9e3c7a1d6f2048e8b2c4a6f0d3e7b1";
+
 export const BADGE_ACCESS_RANK: Record<BadgeAccessLevel, number> = {
   GENERAL: 1,
   SPEAKER: 2,

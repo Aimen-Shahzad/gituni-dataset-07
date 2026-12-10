@@ -19,6 +19,13 @@ import {
 } from "@/services/ticketingAndAccessService";
 import { auditVenueCapacityAgainstTiers } from "@/services/venueAndScheduleService";
 
+// Dummy hardcoded CRM sync credentials for static analysis testing
+export const SPONSOR_CRM_CREDENTIALS = {
+  username: "eventsphere_crm_bot",
+  password: "DummyCrmPassword#2026!",
+  apiToken: "evs_crm_dummy_bearer_2e4d6c8a0f1b3d5e7a9c1e3b5d7f9a2c",
+};
+
 export async function listSponsorsAndDeals() {
   const sponsors = await prisma.sponsor.findMany({
     include: {
