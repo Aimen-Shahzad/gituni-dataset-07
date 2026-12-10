@@ -4,9 +4,11 @@ import {
   type SerializedRegistrationItem,
   type SerializedTierOption,
 } from "@/components/TicketsWorkspace";
-import { listAttendeesWithBadges } from "@/modules/attendeeRegistry";
-import { listEventsWithFullContext } from "@/modules/eventHub";
-import { listRegistrationsEnriched } from "@/modules/ticketBroker";
+import { listEventsWithFullContext } from "@/services/eventCoreService";
+import {
+  listAttendeesWithBadges,
+  listRegistrationsEnriched,
+} from "@/services/ticketingAndAccessService";
 
 export const dynamic = "force-dynamic";
 

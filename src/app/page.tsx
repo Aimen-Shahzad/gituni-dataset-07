@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { formatCurrency, formatDateTime } from "@/lib/sharedHelpers";
-import { getDashboardTelemetry } from "@/modules/eventAnalytics";
+import { formatCurrency, formatDateTime } from "@/core/domainRules";
+import { getDashboardTelemetry } from "@/services/pricingAndTelemetryService";
 
 export const dynamic = "force-dynamic";
 

@@ -1,88 +1,33 @@
 import { EventStatus } from "@prisma/client";
+import { safePercent, slugify } from "@/core/domainRules";
+import {
+  fetchEventDetailRecord,
+  fetchEventsWithRelations,
+} from "@/core/sharedDataAccess";
+import { createEventSchema, updateEventSchema } from "@/core/validation";
 import { prisma } from "@/lib/prisma";
 import {
-  createEventSchema,
-  safePercent,
-  slugify,
-  updateEventSchema,
-} from "@/lib/sharedHelpers";
+  calculateVenueOverhead,
+  computeDemandSurgeFactor,
+  computeDynamicTierPrice,
+  computeEventFinancialHealth,
+} from "@/services/pricingAndTelemetryService";
+import { getEventSponsorPerksSummary } from "@/services/sponsorPerksService";
 import {
   evaluateAndUpgradeBadgeAccess,
   listAttendeesWithBadges,
-} from "@/modules/attendeeRegistry";
-import {
-  computeDemandSurgeFactor,
-  computeEventFinancialHealth,
-} from "@/modules/eventAnalytics";
-import { detectRoomAndSpeakerCollisions } from "@/modules/schedulePlanner";
-import { getEventSponsorPerksSummary } from "@/modules/sponsorRelations";
-import {
-  computeDynamicTierPrice,
   recalculateEventInventoryState,
-} from "@/modules/ticketBroker";
+} from "@/services/ticketingAndAccessService";
 import {
   auditVenueCapacityAgainstTiers,
-  calculateVenueOverhead,
   checkVenueAvailabilityAndFit,
-} from "@/modules/venueCoordinator";
-
-export interface EventQuickSummary {
-  id: string;
-  title: string;
-  slug: string;
-  status: EventStatus;
-  startsAt: Date;
-  endsAt: Date;
-  venueId: string;
-  venueName: string;
-  venueCapacity: number;
-  venueRoomCount: number;
-}
-
-export async function getEventQuickSummary(
-  eventId: string
-): Promise<EventQuickSummary | null> {
-  const event = await prisma.event.findUnique({
-    where: { id: eventId },
-    include: { venue: true },
-  });
-
-  if (!event) return null;
-
-  return {
-    id: event.id,
-    title: event.title,
-    slug: event.slug,
-    status: event.status,
-    startsAt: event.startsAt,
-    endsAt: event.endsAt,
-    venueId: event.venueId,
-    venueName: event.venue.name,
-    venueCapacity: event.venue.capacity,
-    venueRoomCount: event.venue.roomCount,
-  };
-}
+  detectRoomAndSpeakerCollisions,
+} from "@/services/venueAndScheduleService";
 
 export async function listEventsWithFullContext() {
-  const events = await prisma.event.findMany({
-    include: {
-      organizer: true,
-      venue: true,
-      ticketTiers: { orderBy: { priceCents: "asc" } },
-      eventSponsors: { include: { sponsor: true } },
-      sessions: { orderBy: { startsAt: "asc" } },
-      _count: {
-        select: {
-          registrations: true,
-          sessions: true,
-          eventSponsors: true,
-        },
-      },
-    },
-    orderBy: { startsAt: "asc" },
-  });
+  const events = await fetchEventsWithRelations();
 
-  const enriched = await Promise.all(
+  return Promise.all(
     events.map(async (event) => {
       const [
         sponsorPerks,
@@ -123,32 +68,10 @@ export async function listEventsWithFullContext() {
       };
     })
   );
-
-  return enriched;
 }
 
 export async function getEventDetail(eventId: string) {
-  const event = await prisma.event.findUnique({
-    where: { id: eventId },
-    include: {
-      organizer: true,
-      venue: true,
-      ticketTiers: { orderBy: { priceCents: "asc" } },
-      eventSponsors: {
-        include: { sponsor: true },
-        orderBy: { contributionCents: "desc" },
-      },
-      sessions: { orderBy: { startsAt: "asc" } },
-      registrations: {
-        include: {
-          attendee: { include: { badge: true } },
-          ticketTier: true,
-        },
-        orderBy: { createdAt: "desc" },
-      },
-    },
-  });
-
+  const event = await fetchEventDetailRecord(eventId);
   if (!event) return null;
 
   const [
@@ -292,11 +215,7 @@ export async function updateEventStatusAndCascade(
     throw new Error("Event end time must be after start time.");
   }
 
-  if (
-    parsed.venueId ||
-    parsed.startsAt ||
-    parsed.endsAt
-  ) {
+  if (parsed.venueId || parsed.startsAt || parsed.endsAt) {
     const venueFit = await checkVenueAvailabilityAndFit(
       nextVenueId,
       nextStartsAt,
@@ -328,7 +247,6 @@ export async function updateEventStatusAndCascade(
     },
   });
 
-  // Cascade inventory, badge evaluations, and collision checks
   const [inventory, collisions] = await Promise.all([
     recalculateEventInventoryState(eventId),
     detectRoomAndSpeakerCollisions(eventId),

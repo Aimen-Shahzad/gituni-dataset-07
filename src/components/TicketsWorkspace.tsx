@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { formatCurrencyExact, formatDateTime } from "@/lib/sharedHelpers";
+import { formatCurrencyExact, formatDateTime } from "@/core/domainRules";
 
 export interface SerializedTierOption {
   ticketTierId: string;

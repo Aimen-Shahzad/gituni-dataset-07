@@ -4,8 +4,8 @@ import {
   type SerializedSponsorItem,
   type SerializedVenueItem,
 } from "@/components/SponsorsWorkspace";
-import { listSponsorsAndDeals } from "@/modules/sponsorRelations";
-import { listVenuesWithUtilization } from "@/modules/venueCoordinator";
+import { listSponsorsAndDeals } from "@/services/sponsorPerksService";
+import { listVenuesWithUtilization } from "@/services/venueAndScheduleService";
 
 export const dynamic = "force-dynamic";
 

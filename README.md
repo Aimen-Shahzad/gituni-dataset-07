@@ -19,18 +19,16 @@ EventSphere supports end-to-end event operations:
 
 ## Architecture Style & Known Structural Traits
 
-EventSphere intentionally implements a **High-Coupling Architecture**:
-- Seven domain modules under `src/modules/` exhibit **high efferent and afferent coupling** (fan-out of 7–8 per module), directly importing 5–6 sibling modules alongside `prisma` and `sharedHelpers.ts`:
-  - `src/modules/eventHub.ts`
-  - `src/modules/venueCoordinator.ts`
-  - `src/modules/ticketBroker.ts`
-  - `src/modules/attendeeRegistry.ts`
-  - `src/modules/sponsorRelations.ts`
-  - `src/modules/schedulePlanner.ts`
-  - `src/modules/eventAnalytics.ts`
-- **Mutual/Cyclic Dependencies**: Modules directly call sibling functions to cross-check capacity, VIP sponsor perks, dynamic ticket pricing, badge upgrades, and schedule collisions (invoked inside functions rather than top-level constants so compilation and runtime execute reliably).
-- **Direct Persistence Coupling**: Every module and select API routes directly import and query `prisma` without repository abstractions or dependency inversion.
-- **Shared Helper Kitchen Sink**: `src/lib/sharedHelpers.ts` centralizes validation schemas, pricing helpers, badge ranking, sponsor tier rules, date math, and formatting across all layers.
+EventSphere intentionally implements a **High-Coupling Architecture** structured as a tightly coupled controller-service-core hybrid mesh:
+- **Redistributed Service Mesh (`src/services/`)**: Five cross-coupled services exhibit **high efferent and afferent coupling** (fan-out of 7–8 per service), directly importing sibling services alongside `prisma` and `src/core/*`:
+  - `src/services/eventCoreService.ts` (event lifecycle, cascades, readiness scoring)
+  - `src/services/pricingAndTelemetryService.ts` (dynamic tier pricing, demand surge, venue overhead, financial health, scorecards, dashboard telemetry)
+  - `src/services/ticketingAndAccessService.ts` (registrations, cancellations, inventory state, attendee/badge provisioning, check-in, personal agendas)
+  - `src/services/venueAndScheduleService.ts` (venue utilization, availability fit, capacity audits, room allocation, session collision detection & creation)
+  - `src/services/sponsorPerksService.ts` (sponsor directory, M:N event deals, booth/badge perks, per-ticket subsidies, company matching)
+- **Tightly Coupled Controllers (`src/controllers/`)**: Three orchestration controllers (`eventOperationsController.ts`, `ticketingAndAccessController.ts`, `partnersAndVenuesController.ts`) bridge Next.js API routes to multiple services and `sharedDataAccess.ts`.
+- **Shared Core & Persistence Hub (`src/core/`)**: `validation.ts`, `domainRules.ts`, and `sharedDataAccess.ts` (high-fan-in shared Prisma query gateway used across controllers and services alongside direct `prisma` queries).
+- **Mutual/Cyclic Dependencies**: Services directly call sibling functions to cross-check capacity, VIP sponsor perks, dynamic ticket pricing, badge upgrades, and schedule collisions (invoked inside functions rather than top-level constants so compilation and runtime execute reliably).
 
 ---
 
@@ -47,16 +45,21 @@ gituni-dataset-07/
 │       └── 0001_init/migration.sql # Initial PostgreSQL DDL migration
 └── src/
     ├── lib/
-    │   ├── prisma.ts               # PrismaClient singleton
-    │   └── sharedHelpers.ts        # Shared validators, formatting, pricing & perk helpers
-    ├── modules/
-    │   ├── eventHub.ts
-    │   ├── venueCoordinator.ts
-    │   ├── ticketBroker.ts
-    │   ├── attendeeRegistry.ts
-    │   ├── sponsorRelations.ts
-    │   ├── schedulePlanner.ts
-    │   └── eventAnalytics.ts
+    │   └── prisma.ts               # PrismaClient singleton
+    ├── core/
+    │   ├── validation.ts           # Zod request validation schemas
+    │   ├── domainRules.ts          # Badge ranks, sponsor perk rules, formatting & date math
+    │   └── sharedDataAccess.ts     # Shared high-fan-in Prisma query & mutation hub
+    ├── services/
+    │   ├── eventCoreService.ts
+    │   ├── pricingAndTelemetryService.ts
+    │   ├── ticketingAndAccessService.ts
+    │   ├── venueAndScheduleService.ts
+    │   └── sponsorPerksService.ts
+    ├── controllers/
+    │   ├── eventOperationsController.ts
+    │   ├── ticketingAndAccessController.ts
+    │   └── partnersAndVenuesController.ts
     ├── components/
     │   ├── NavBar.tsx
     │   ├── EventsWorkspace.tsx

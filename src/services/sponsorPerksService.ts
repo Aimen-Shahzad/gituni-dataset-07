@@ -1,20 +1,23 @@
 import { SponsorTier } from "@prisma/client";
-import { prisma } from "@/lib/prisma";
 import {
-  attachSponsorSchema,
-  createSponsorSchema,
   SPONSOR_TIER_PERKS,
   safePercent,
   slugify,
-} from "@/lib/sharedHelpers";
-import { applySponsorVipPerkToAttendee } from "@/modules/attendeeRegistry";
-import { computeEventFinancialHealth } from "@/modules/eventAnalytics";
+} from "@/core/domainRules";
 import {
-  getEventQuickSummary,
-  syncEventReadinessScore,
-} from "@/modules/eventHub";
-import { allocateSponsorComplimentaryTiers } from "@/modules/ticketBroker";
-import { auditVenueCapacityAgainstTiers } from "@/modules/venueCoordinator";
+  fetchEventQuickSummary,
+  fetchEventSponsorDeals,
+  fetchEventTicketTiers,
+} from "@/core/sharedDataAccess";
+import { attachSponsorSchema, createSponsorSchema } from "@/core/validation";
+import { prisma } from "@/lib/prisma";
+import { syncEventReadinessScore } from "@/services/eventCoreService";
+import { computeEventFinancialHealth } from "@/services/pricingAndTelemetryService";
+import {
+  allocateSponsorComplimentaryTiers,
+  applySponsorVipPerkToAttendee,
+} from "@/services/ticketingAndAccessService";
+import { auditVenueCapacityAgainstTiers } from "@/services/venueAndScheduleService";
 
 export async function listSponsorsAndDeals() {
   const sponsors = await prisma.sponsor.findMany({
@@ -31,7 +34,7 @@ export async function listSponsorsAndDeals() {
     orderBy: { name: "asc" },
   });
 
-  const enriched = await Promise.all(
+  return Promise.all(
     sponsors.map(async (sponsor) => {
       const totalContributedCents = sponsor.eventSponsors.reduce(
         (sum, deal) => sum + deal.contributionCents,
@@ -64,8 +67,6 @@ export async function listSponsorsAndDeals() {
       };
     })
   );
-
-  return enriched;
 }
 
 export async function createSponsorProfile(rawInput: unknown) {
@@ -96,7 +97,7 @@ export async function assignSponsorVipBoothAndBadges(
   requestedBooth?: string
 ): Promise<{ boothCode: string; upgradedBadgeCount: number }> {
   const [eventSummary, sponsor, existingCount] = await Promise.all([
-    getEventQuickSummary(eventId),
+    fetchEventQuickSummary(eventId),
     prisma.sponsor.findUnique({ where: { id: sponsorId } }),
     prisma.eventSponsor.count({ where: { eventId } }),
   ]);
@@ -126,7 +127,7 @@ export async function attachSponsorToEvent(rawInput: unknown) {
 
   const [sponsor, eventSummary] = await Promise.all([
     prisma.sponsor.findUnique({ where: { id: parsed.sponsorId } }),
-    getEventQuickSummary(parsed.eventId),
+    fetchEventQuickSummary(parsed.eventId),
   ]);
 
   if (!sponsor) throw new Error("Sponsor not found.");
@@ -167,7 +168,6 @@ export async function attachSponsorToEvent(rawInput: unknown) {
     },
   });
 
-  // High-coupling cascade across ticketBroker, venueCoordinator, eventHub, and eventAnalytics
   const [tierAllocation, capacityAudit, readiness, financials] =
     await Promise.all([
       allocateSponsorComplimentaryTiers(
@@ -195,7 +195,7 @@ export async function computeSponsorSubsidyPerTicket(
 ): Promise<number> {
   const [deals, tiers] = await Promise.all([
     prisma.eventSponsor.findMany({ where: { eventId } }),
-    prisma.ticketTier.findMany({ where: { eventId } }),
+    fetchEventTicketTiers(eventId),
   ]);
 
   const totalQuota = tiers.reduce((sum, t) => sum + t.quota, 0);
@@ -206,7 +206,6 @@ export async function computeSponsorSubsidyPerTicket(
     return sum + Math.round(deal.contributionCents * weight * 0.12);
   }, 0);
 
-  // Cap subsidy at $75 per ticket so pricing remains sustainable
   return Math.min(7500, Math.round(weightedSubsidyPool / totalQuota));
 }
 
@@ -221,11 +220,7 @@ export async function getEventSponsorPerksSummary(eventId: string): Promise<{
   subsidyPerTicketCents: number;
 }> {
   const [deals, subsidyPerTicketCents] = await Promise.all([
-    prisma.eventSponsor.findMany({
-      where: { eventId },
-      include: { sponsor: true },
-      orderBy: { contributionCents: "desc" },
-    }),
+    fetchEventSponsorDeals(eventId),
     computeSponsorSubsidyPerTicket(eventId),
   ]);
 
@@ -268,11 +263,7 @@ export async function matchCompanyToSponsorTier(
   if (!companyOrEmail || companyOrEmail.trim().length < 2) return null;
   const needle = companyOrEmail.trim().toLowerCase();
 
-  const deals = await prisma.eventSponsor.findMany({
-    where: eventId ? { eventId } : undefined,
-    include: { sponsor: true },
-    orderBy: { contributionCents: "desc" },
-  });
+  const deals = await fetchEventSponsorDeals(eventId);
 
   for (const deal of deals) {
     const sponsorName = deal.sponsor.name.toLowerCase();

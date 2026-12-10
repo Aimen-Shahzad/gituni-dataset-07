@@ -1,24 +1,47 @@
 import { EventStatus, RegistrationStatus } from "@prisma/client";
+import {
+  clampPriceCents,
+  computeHoursBetween,
+  safePercent,
+} from "@/core/domainRules";
+import {
+  fetchActiveEventRegistrations,
+  fetchEventQuickSummary,
+  fetchEventTicketTiers,
+  fetchOrganizersOrdered,
+} from "@/core/sharedDataAccess";
 import { prisma } from "@/lib/prisma";
-import { safePercent } from "@/lib/sharedHelpers";
-import { listAttendeesWithBadges } from "@/modules/attendeeRegistry";
+import { syncEventReadinessScore } from "@/services/eventCoreService";
 import {
-  getEventQuickSummary,
-  syncEventReadinessScore,
-} from "@/modules/eventHub";
-import { detectRoomAndSpeakerCollisions } from "@/modules/schedulePlanner";
-import { getEventSponsorPerksSummary } from "@/modules/sponsorRelations";
-import { recalculateEventInventoryState } from "@/modules/ticketBroker";
+  computeSponsorSubsidyPerTicket,
+  getEventSponsorPerksSummary,
+} from "@/services/sponsorPerksService";
 import {
-  calculateVenueOverhead,
+  listAttendeesWithBadges,
+  recalculateEventInventoryState,
+} from "@/services/ticketingAndAccessService";
+import {
+  detectRoomAndSpeakerCollisions,
   listVenuesWithUtilization,
-} from "@/modules/venueCoordinator";
+} from "@/services/venueAndScheduleService";
+
+export interface DynamicTierQuote {
+  ticketTierId: string;
+  tierName: string;
+  basePriceCents: number;
+  surgeMultiplier: number;
+  sponsorSubsidyCents: number;
+  earlyBirdDiscountCents: number;
+  effectivePriceCents: number;
+  remainingSeats: number;
+  fillPercent: number;
+}
 
 export async function computeDemandSurgeFactor(
   eventId: string
 ): Promise<number> {
   const [tiers, checkedInCount, sessionCount] = await Promise.all([
-    prisma.ticketTier.findMany({ where: { eventId } }),
+    fetchEventTicketTiers(eventId),
     prisma.registration.count({
       where: { eventId, status: RegistrationStatus.CHECKED_IN },
     }),
@@ -41,6 +64,114 @@ export async function computeDemandSurgeFactor(
   return Math.round(Math.max(0.9, Math.min(1.35, factor)) * 100) / 100;
 }
 
+export async function calculateVenueOverhead(
+  venueId: string,
+  startsAt: Date,
+  endsAt: Date,
+  eventId?: string
+): Promise<{
+  billableHours: number;
+  baseRentalCents: number;
+  avSurchargeCents: number;
+  sponsorBoothOffsetCents: number;
+  netOverheadCents: number;
+}> {
+  const venue = await prisma.venue.findUnique({
+    where: { id: venueId },
+  });
+
+  if (!venue) {
+    return {
+      billableHours: 0,
+      baseRentalCents: 0,
+      avSurchargeCents: 0,
+      sponsorBoothOffsetCents: 0,
+      netOverheadCents: 0,
+    };
+  }
+
+  const billableHours = Math.min(72, computeHoursBetween(startsAt, endsAt));
+  const baseRentalCents = billableHours * venue.hourlyRateCents;
+  const avSurchargeCents = venue.hasAvSuite ? 150000 : 45000;
+
+  let sponsorBoothOffsetCents = 0;
+  if (eventId) {
+    const sponsorPerks = await getEventSponsorPerksSummary(eventId);
+    sponsorBoothOffsetCents = Math.min(
+      Math.round(baseRentalCents * 0.35),
+      Math.round(sponsorPerks.totalContributionCents * 0.15)
+    );
+  }
+
+  const netOverheadCents = Math.max(
+    0,
+    baseRentalCents + avSurchargeCents - sponsorBoothOffsetCents
+  );
+
+  return {
+    billableHours,
+    baseRentalCents,
+    avSurchargeCents,
+    sponsorBoothOffsetCents,
+    netOverheadCents,
+  };
+}
+
+export async function computeDynamicTierPrice(
+  ticketTierId: string
+): Promise<DynamicTierQuote> {
+  const tier = await prisma.ticketTier.findUnique({
+    where: { id: ticketTierId },
+    include: { event: true },
+  });
+
+  if (!tier) {
+    throw new Error("Ticket tier not found.");
+  }
+
+  const [surgeMultiplier, sponsorSubsidyCents, venueOverhead] =
+    await Promise.all([
+      computeDemandSurgeFactor(tier.eventId),
+      computeSponsorSubsidyPerTicket(tier.eventId),
+      calculateVenueOverhead(
+        tier.event.venueId,
+        tier.event.startsAt,
+        tier.event.endsAt,
+        tier.eventId
+      ),
+    ]);
+
+  const now = new Date();
+  const isEarlyBird =
+    tier.earlyBirdUntil !== null && now.getTime() < tier.earlyBirdUntil.getTime();
+  const earlyBirdDiscountCents = isEarlyBird
+    ? Math.round(tier.priceCents * 0.12)
+    : 0;
+
+  const venueRecoveryCents =
+    tier.includesVipLounge && venueOverhead.netOverheadCents > 2500000
+      ? 2500
+      : 0;
+
+  const surgedBase = Math.round(tier.priceCents * surgeMultiplier);
+  const effectivePriceCents = clampPriceCents(
+    surgedBase + venueRecoveryCents - earlyBirdDiscountCents - sponsorSubsidyCents,
+    tier.priceCents === 0 ? 0 : 2500
+  );
+
+  return {
+    ticketTierId: tier.id,
+    tierName: tier.name,
+    basePriceCents: tier.priceCents,
+    surgeMultiplier,
+    sponsorSubsidyCents,
+    earlyBirdDiscountCents,
+    effectivePriceCents,
+    remainingSeats: Math.max(0, tier.quota - tier.soldCount),
+    fillPercent: safePercent(tier.soldCount, tier.quota),
+  };
+}
+
 export async function computeEventFinancialHealth(eventId: string): Promise<{
   ticketRevenueCents: number;
   sponsorRevenueCents: number;
@@ -51,20 +182,8 @@ export async function computeEventFinancialHealth(eventId: string): Promise<{
   breakevenReached: boolean;
 }> {
   const [eventSummary, activeRegistrations, sponsorPerks] = await Promise.all([
-    getEventQuickSummary(eventId),
-    prisma.registration.findMany({
-      where: {
-        eventId,
-        status: {
-          in: [
-            RegistrationStatus.CONFIRMED,
-            RegistrationStatus.CHECKED_IN,
-            RegistrationStatus.PENDING,
-          ],
-        },
-      },
-      select: { paidCents: true },
-    }),
+    fetchEventQuickSummary(eventId),
+    fetchActiveEventRegistrations(eventId),
     getEventSponsorPerksSummary(eventId),
   ]);
 
@@ -170,7 +289,7 @@ export async function getDashboardTelemetry() {
     }),
     listVenuesWithUtilization(),
     listAttendeesWithBadges(),
-    prisma.organizer.findMany({ orderBy: { name: "asc" } }),
+    fetchOrganizersOrdered(),
     prisma.sessionSlot.count(),
     prisma.registration.count({
       where: { status: { not: RegistrationStatus.CANCELLED } },
@@ -263,96 +382,101 @@ export async function getDashboardTelemetry() {
 export function getCrossModuleDependencySnapshot() {
   return [
     {
-      module: "eventHub.ts",
+      module: "services/eventCoreService.ts",
       fanOut: 8,
       imports: [
         "prisma",
-        "sharedHelpers",
-        "venueCoordinator",
-        "ticketBroker",
-        "attendeeRegistry",
-        "sponsorRelations",
-        "schedulePlanner",
-        "eventAnalytics",
+        "core/validation",
+        "core/domainRules",
+        "core/sharedDataAccess",
+        "services/pricingAndTelemetryService",
+        "services/ticketingAndAccessService",
+        "services/venueAndScheduleService",
+        "services/sponsorPerksService",
       ],
     },
     {
-      module: "venueCoordinator.ts",
+      module: "services/pricingAndTelemetryService.ts",
       fanOut: 7,
       imports: [
         "prisma",
-        "sharedHelpers",
-        "eventHub",
-        "ticketBroker",
-        "schedulePlanner",
-        "sponsorRelations",
-        "eventAnalytics",
+        "core/domainRules",
+        "core/sharedDataAccess",
+        "services/eventCoreService",
+        "services/ticketingAndAccessService",
+        "services/venueAndScheduleService",
+        "services/sponsorPerksService",
       ],
     },
     {
-      module: "ticketBroker.ts",
-      fanOut: 7,
-      imports: [
-        "prisma",
-        "sharedHelpers",
-        "eventHub",
-        "venueCoordinator",
-        "attendeeRegistry",
-        "sponsorRelations",
-        "eventAnalytics",
-      ],
-    },
-    {
-      module: "attendeeRegistry.ts",
-      fanOut: 7,
-      imports: [
-        "prisma",
-        "sharedHelpers",
-        "eventHub",
-        "ticketBroker",
-        "sponsorRelations",
-        "schedulePlanner",
-        "eventAnalytics",
-      ],
-    },
-    {
-      module: "sponsorRelations.ts",
-      fanOut: 7,
-      imports: [
-        "prisma",
-        "sharedHelpers",
-        "eventHub",
-        "venueCoordinator",
-        "ticketBroker",
-        "attendeeRegistry",
-        "eventAnalytics",
-      ],
-    },
-    {
-      module: "schedulePlanner.ts",
-      fanOut: 7,
-      imports: [
-        "prisma",
-        "sharedHelpers",
-        "eventHub",
-        "venueCoordinator",
-        "attendeeRegistry",
-        "sponsorRelations",
-        "eventAnalytics",
-      ],
-    },
-    {
-      module: "eventAnalytics.ts",
+      module: "services/ticketingAndAccessService.ts",
       fanOut: 8,
       imports: [
         "prisma",
-        "sharedHelpers",
-        "eventHub",
-        "venueCoordinator",
-        "ticketBroker",
-        "attendeeRegistry",
-        "sponsorRelations",
-        "schedulePlanner",
+        "core/validation",
+        "core/domainRules",
+        "core/sharedDataAccess",
+        "services/eventCoreService",
+        "services/pricingAndTelemetryService",
+        "services/venueAndScheduleService",
+        "services/sponsorPerksService",
+      ],
+    },
+    {
+      module: "services/venueAndScheduleService.ts",
+      fanOut: 8,
+      imports: [
+        "prisma",
+        "core/validation",
+        "core/domainRules",
+        "core/sharedDataAccess",
+        "services/pricingAndTelemetryService",
+        "services/ticketingAndAccessService",
+        "services/sponsorPerksService",
+        "services/eventCoreService",
+      ],
+    },
+    {
+      module: "services/sponsorPerksService.ts",
+      fanOut: 8,
+      imports: [
+        "prisma",
+        "core/validation",
+        "core/domainRules",
+        "core/sharedDataAccess",
+        "services/eventCoreService",
+        "services/pricingAndTelemetryService",
+        "services/ticketingAndAccessService",
+        "services/venueAndScheduleService",
+      ],
+    },
+    {
+      module: "controllers/eventOperationsController.ts",
+      fanOut: 4,
+      imports: [
+        "core/sharedDataAccess",
+        "services/eventCoreService",
+        "services/venueAndScheduleService",
+        "services/pricingAndTelemetryService",
+      ],
+    },
+    {
+      module: "controllers/ticketingAndAccessController.ts",
+      fanOut: 4,
+      imports: [
+        "core/validation",
+        "core/sharedDataAccess",
+        "services/ticketingAndAccessService",
+        "services/pricingAndTelemetryService",
+      ],
+    },
+    {
+      module: "controllers/partnersAndVenuesController.ts",
+      fanOut: 3,
+      imports: [
+        "services/venueAndScheduleService",
+        "services/sponsorPerksService",
+        "services/eventCoreService",
       ],
     },
   ];

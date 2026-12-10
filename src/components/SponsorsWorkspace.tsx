@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { formatCurrency } from "@/lib/sharedHelpers";
+import { formatCurrency } from "@/core/domainRules";
 
 export interface SerializedSponsorDeal {
   id: string;

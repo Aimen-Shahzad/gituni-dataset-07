@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { formatCurrency, formatDateTime } from "@/lib/sharedHelpers";
+import { formatCurrency, formatDateTime } from "@/core/domainRules";
 
 export interface SerializedEventItem {
   id: string;

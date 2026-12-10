@@ -4,8 +4,8 @@ import {
   type SerializedEventItem,
   type SerializedSessionItem,
 } from "@/components/EventsWorkspace";
-import { listEventsWithFullContext } from "@/modules/eventHub";
-import { listSessionsWithConflicts } from "@/modules/schedulePlanner";
+import { listEventsWithFullContext } from "@/services/eventCoreService";
+import { listSessionsWithConflicts } from "@/services/venueAndScheduleService";
 
 export const dynamic = "force-dynamic";
 
